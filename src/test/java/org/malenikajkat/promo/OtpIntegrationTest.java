@@ -6,9 +6,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.sql.*;
 import java.util.Scanner;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class OtpIntegrationTest {
     private static final String BASE_URL = "http://localhost:8080";
@@ -19,38 +18,34 @@ public class OtpIntegrationTest {
         postRequest("/api/auth/register", "username=otpuser&password=12345&role=USER");
 
         String loginResponse = postRequest("/api/auth/login", "username=otpuser&password=12345");
-
-        assertNotNull(loginResponse, "Ответ от /login не должен быть null");
-        assertTrue(loginResponse.contains("token"), "Ответ должен содержать токен");
-
+        assertNotNull(loginResponse);
+        assertTrue(loginResponse.contains("token"));
         this.token = extractToken(loginResponse);
-        assertNotNull(token, "Токен должен быть извлечён");
     }
 
     @Test
     @DisplayName("Генерация OTP: успешная")
     public void testGenerateOtp_Success() throws Exception {
         String response = postRequestWithAuth("/api/user/generate-otp", "");
-        assertTrue(response.contains("operation_id"), "Ожидался operation_id");
-        assertTrue(response.contains("OTP sent"), "Ожидалось сообщение об отправке");
+        assertTrue(response.contains("operation_id"));
+        assertTrue(response.contains("OTP sent"));
     }
 
     @Test
     @DisplayName("Валидация OTP: успешная")
     public void testValidateOtp_Success() throws Exception {
         postRequestWithAuth("/api/user/generate-otp", "");
-        String code = getLastGeneratedCode();
-        assertNotNull(code, "Код должен быть записан в otp_codes.log");
+        String code = getLatestOtpCodeFromDb("otpuser");
+        assertNotNull(code);
         String validateResponse = validateOtp(code);
-        assertEquals("{\"valid\": true}", validateResponse.trim(),
-                "Код должен быть валидным");
+        assertEquals("{\"valid\": true}", validateResponse.trim());
     }
 
     @Test
     @DisplayName("Валидация OTP: повторная проверка — должна провалиться")
     public void testValidateOtp_UsedCode() throws Exception {
         postRequestWithAuth("/api/user/generate-otp", "");
-        String code = getLastGeneratedCode();
+        String code = getLatestOtpCodeFromDb("otpuser");
         assertNotNull(code);
         assertEquals("{\"valid\": true}", validateOtp(code).trim());
         assertEquals("{\"valid\": false}", validateOtp(code).trim());
@@ -130,41 +125,24 @@ public class OtpIntegrationTest {
     }
 
     private String extractToken(String jsonResponse) {
-        Pattern pattern = Pattern.compile("\"token\"\\s*:\\s*\"([^\"]+)\"");
-        Matcher matcher = pattern.matcher(jsonResponse);
+        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("\"token\"\\s*:\\s*\"([^\"]+)\"");
+        java.util.regex.Matcher matcher = pattern.matcher(jsonResponse);
         if (matcher.find()) {
             return matcher.group(1);
         }
         return null;
     }
 
-    private String getLastGeneratedCode() {
-        File log = new File("otp_codes.log");
-        if (!log.exists()) return null;
-
-        try (RandomAccessFile file = new RandomAccessFile(log, "r")) {
-            long length = file.length();
-            if (length == 0) return null;
-
-            file.seek(length - 1);
-            StringBuilder line = new StringBuilder();
-
-            while (file.getFilePointer() > 0) {
-                char c = (char) file.readByte();
-                if (c == '\n' && line.length() > 0) break;
-                line.append(c);
-                file.seek(file.getFilePointer() - 2);
+    private String getLatestOtpCodeFromDb(String username) throws SQLException {
+        String sql = "SELECT oc.code FROM otp_codes oc JOIN users u ON oc.user_id = u.id " +
+                     "WHERE u.username = ? ORDER BY created_at DESC LIMIT 1";
+        try (Connection conn = DriverManager.getConnection(
+                "jdbc:postgresql://localhost:5432/promoit", "postgres", "password");
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getString("code");
             }
-
-            String lastLine = line.reverse().toString();
-            String[] parts = lastLine.split(",");
-            for (String part : parts) {
-                if (part.trim().startsWith("Code:")) {
-                    return part.trim().substring(5).trim();
-                }
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
         }
         return null;
     }

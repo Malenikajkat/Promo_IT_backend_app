@@ -58,7 +58,7 @@ public class UserController implements HttpHandler {
             String token = authHeader.substring(7);
             try {
                 if (JwtUtil.validateToken(token)) {
-                    String role = JwtUtil.parseToken(token).get("role", String.class);
+                    String role = JwtUtil.extractRole(token);
                     return "USER".equals(role) || "ADMIN".equals(role);
                 }
             } catch (Exception e) {
